@@ -17,10 +17,12 @@
       last=language+'\0'+source;highlight.replaceChildren();
       const expression=language==='cpp'?/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b/g:/#[^\n]*|"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b/g;
       let at=0;
-      for(const match of source.matchAll(expression)){
+      const tokens=new RegExp("^[ \\t]+|"+expression.source,"gm");
+      for(const match of source.matchAll(tokens)){
         highlight.append(document.createTextNode(source.slice(at,match.index)));
         const token=match[0],span=document.createElement('span');span.textContent=token;
         span.className=(token.startsWith('#')&&language==='python')||token.startsWith('//')||token.startsWith('/*')?'syntax-comment':/^['"]/.test(token)?'syntax-string':/^\d/.test(token)?'syntax-number':keywords[language]?.has(token)?'syntax-keyword':/^\s*\(/.test(source.slice(match.index+token.length))?'syntax-function':'syntax-name';
+        if(/^[ \t]+$/.test(token))span.className='indent-guide';
         highlight.append(span);at=match.index+token.length;
       }
       highlight.append(document.createTextNode(source.slice(at)+'\n'));

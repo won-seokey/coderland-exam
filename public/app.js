@@ -50,9 +50,22 @@
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  function toast(message) {
+  function toast(message, solved=false) {
     clearTimeout(toastTimeout);
     $('toast').textContent = message;
+    $('toast').classList.toggle('solved',solved);
+    if(solved){
+      const colors=['#ffbf47','#38c598','#729cff','#ec7ca9'];
+      for(let i=0;i<16;i++){
+        const piece=document.createElement('i');
+        piece.setAttribute('aria-hidden','true');
+        const angle=Math.PI*(i+0.5)/16;
+        piece.style.setProperty('--x',Math.cos(angle)*125+'px');
+        piece.style.setProperty('--y',-Math.sin(angle)*(65+i%3*22)+'px');
+        piece.style.setProperty('--color',colors[i%colors.length]);
+        $('toast').append(piece);
+      }
+    }
     $('toast').classList.add('visible');
     toastTimeout = setTimeout(() => $('toast').classList.remove('visible'), 2800);
   }
@@ -393,7 +406,8 @@
           save();
         }
         updateProgress();renderNavigation();
-        toast(`${p.id} · ${event.status === 'AC' && kind === 'samples' ? '예제 통과' : (verdict(event.status,p))}`);
+        if(kind==='all' && event.status==='AC' && gradeMatches(p,view)) toast(`✓ ${p.id} 해결! · ${p.points}점`,true);
+        else toast(`${p.id} · ${event.status === 'AC' && kind === 'samples' ? '예제 통과' : (verdict(event.status,p))}`);
       }
       renderJudge();
     }});

@@ -53,6 +53,24 @@
     } finally {changing=false;}
     editor.setSelectionRange(selectionStart,selectionEnd);sync();
   }
+  function indentLines(outdent) {
+    const source=editor.value, start=editor.selectionStart, end=editor.selectionEnd;
+    const first=source.slice(0,start).lastIndexOf('\n')+1;
+    const last=end>start && source[end-1]==='\n' ? end-1 : end;
+    const next=source.indexOf('\n',last);
+    const stop=next<0 ? source.length : next;
+    let firstDelta=0;
+    const block=source.slice(first,stop);
+    const updated=block.split('\n').map((line,i)=>{
+      const result=outdent ? line.replace(/^(?: {1,4}|\t)/,'') : '    '+line;
+      if(i===0)firstDelta=result.length-line.length;
+      return result;
+    }).join('\n');
+    editor.focus();
+    if(updated!==block)replace(updated,first,stop,Math.max(first,start+firstDelta),Math.max(first,end+updated.length-block.length));
+  }
+  document.getElementById('indent-more').onclick=()=>indentLines(false);
+  document.getElementById('indent-less').onclick=()=>indentLines(true);
   function character(key) {
     const start=editor.selectionStart,end=editor.selectionEnd,source=editor.value;
     const context=contextAt(start),quoteKey=key==='"'||key==="'";
@@ -74,6 +92,9 @@
     const beforeContext=contextAt(Math.max(0,start-1));
     if(event.key==='Backspace'&&start===end&&start>0&&!beforeContext.quote&&!beforeContext.comment&&pairs[source[start-1]]===source[start]) {
       event.preventDefault();replace('',start-1,start+1,start-1);return;
+    }
+    if(event.key==='Tab' && (start!==end || (event.shiftKey && /^[ \t]/.test(source.slice(source.slice(0,start).lastIndexOf('\n')+1))))) {
+      event.preventDefault();indentLines(event.shiftKey);return;
     }
     if(event.key==='Tab'&&!event.shiftKey) {
       event.preventDefault();replace('    ',start,end,start+4);return;
