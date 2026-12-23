@@ -15,7 +15,7 @@ await page.waitForFunction(() => window.__appReady);
 const report = await page.evaluate(async () => {
   const failures = [], timing = {};
   const run = (language, code, cases) => window.Engines.get(language).run({ code, cases }).promise;
-  for (const language of ['python', 'cpp']) {
+  await Promise.all(['python', 'cpp'].map(async language => {
     const started = performance.now();
     await window.Engines.get(language).preload();
     timing[language + ' ready ms'] = Math.round(performance.now() - started);
@@ -25,7 +25,7 @@ const report = await page.evaluate(async () => {
       if (result.status !== 'AC') failures.push(`${p.id} reference solution: ${result.status} ${result.passed}/${result.total} ${result.error || ''}`);
     }
     timing[language + ' 60 problems ms'] = Math.round(performance.now() - t);
-  }
+  }));
   // Student-style variants that must be ACCEPTED.
   const cases = slug => window.JUDGE_CASES.cases[slug];
   const accepted = [
