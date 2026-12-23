@@ -9,6 +9,10 @@
   "scripts": {
     "dev": "node scripts/serve.mjs",
     "check": "node scripts/check.mjs",
+    "build:problems": "node scripts/build-problems.mjs",
+    "build:engines": "node scripts/build-engines.mjs",
+    "verify": "node scripts/verify-problems.mjs",
+    "e2e": "npm i --no-save playwright-core@1.66.1 && node scripts/e2e-judge.mjs",
     "package": "python scripts/package_site.py",
     "deploy": "wrangler deploy",
     "build": "npm run check"
