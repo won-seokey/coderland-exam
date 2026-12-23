@@ -1,93 +1,62 @@
 # Coderland Exam
 
-Python·C++ 문제 풀이와 브라우저 자동 채점 사이트입니다. 언어별 초급 20·중급 20·고급 15·심화 10문제, 총 130문제를 제공합니다.
+코더랜드 수업용 Python·C++ 문제 풀이와 브라우저 자동 채점 사이트입니다. 언어마다 초급·중급·고급 20문제씩, 총 120문제입니다. 학생용 설명은 [사용 안내](docs/프로그래밍_실력테스트_사용안내.md)를 확인하세요.
 
 ## 파일 구성
 
 ```text
-public/          웹사이트 실행 파일, 문제·테스트 데이터, Python/C++ 엔진과 라이선스
-docs/            사용 안내
-scripts/         로컬 서버, 정적 검사, 배포 ZIP 생성
-releases/        생성한 배포 ZIP (Git에서 제외)
-wrangler.jsonc   기존 Cloudflare Worker 배포 설정
+problems/        문제 원본 (beginner/intermediate/advanced.mjs, 입력 형식 도구 lib.mjs)
+public/          배포되는 사이트
+  index.html, app.js, app.css       화면과 동작
+  editor.js, editor-tools.js        코드 편집기 (줄 번호, 구문 색상, 자동완성)
+  engine.js, feedback.js            실행 엔진 관리, 출력 비교와 오류 안내
+  problems.js, judge-cases.js       생성된 문제·테스트 데이터 (직접 수정하지 않음)
+  engine/                           압축한 Python(Pyodide)·C++(Clang) 엔진, engine-manifest.js
+  python-runtime.js, cpp-runtime*.js  index.html을 파일로 직접 열 때 쓰는 예전 엔진 번들
+scripts/         로컬 서버, 문제·엔진 빌드, 검증, 배포 ZIP 생성
+docs/            사용 안내, Cloudflare 자동 배포
 ```
 
-`코더랜드_교재`와 파이썬 총정리 강의 자료는 저장소 밖에 유지합니다. `public/cpp-runtime-*.js`와 `public/python-runtime.js`는 채점에 필요한 번들이므로 Git에도 포함해야 합니다. 각 파일은 25MiB 미만이며 Git LFS는 사용하지 않습니다.
+## 개발
 
-## 로컬 개발
-
-Node.js 22.12 이상을 사용합니다. 처음 clone한 뒤 `npm ci`로 고정된 개발·배포 도구를 설치합니다. 로컬 서버 자체는 외부 패키지 없이 실행합니다.
+Node.js 22.12 이상이 필요합니다.
 
 ```sh
 npm ci
-npm run dev
+npm run dev          # http://127.0.0.1:4173
+npm run check        # 파일·문법·문제 데이터 정적 검사 (배포 빌드에서도 실행)
 ```
 
-브라우저에서 `http://127.0.0.1:4173`을 엽니다. `public/` 파일을 수정하고 새로고침합니다. 포트 변경은 `PORT` 환경 변수를 사용합니다. `public/index.html`을 직접 여는 오프라인 실행도 가능합니다.
+## 문제 수정 절차
+
+문제는 `problems/*.mjs`에서만 수정합니다. 한 문제는 설명, **입력 형식(`spec`)**, 테스트 생성기, 기준 답(`solve`), 힌트, Python·C++ 참고 코드로 구성됩니다.
+
+- `spec`(예: `int('N', 1, 100)`, `ints('a', 'N', 0, 100, '점수는')`)이 테스트 입력의 모양을 만들고, 화면의 **제한** 문구를 자동으로 만듭니다. 또한 모든 테스트가 제한을 지키는지 검사합니다. 문구로만 적을 조건은 `extra`와 `check`에 함께 적습니다.
+- 테스트 생성기는 문제별 고정 시드를 사용하므로 빌드할 때마다 같은 테스트가 나옵니다.
 
 ```sh
-npm run check
+npm run build:problems   # problems/*.mjs → public/problems.js, public/judge-cases.js
+npm run verify           # Python(python3)·C++(clang++/g++) 참고 코드를 모든 테스트로 실행
+npm run dev              # 다른 터미널에서 실행한 상태로
+npm run e2e              # 실제 브라우저 엔진으로 모든 참고 코드와 학생식 오답·정답 변형을 채점 (Chrome 필요)
 ```
 
-실행 파일 누락, JavaScript 문법, 언어별 문제 수·배점, 문제별 테스트 개수와 파일 크기를 검사합니다. 실제 Python/C++ 실행 검사는 브라우저의 예제 실행·전체 채점으로 확인합니다.
+정답의 기준 세 가지(`solve`, Python 참고 코드, C++ 참고 코드)가 모든 테스트에서 일치해야 `verify`가 통과합니다. 문제 내용이나 테스트가 바뀌면 그 문제의 `caseVersion`이 자동으로 바뀌어, 학생의 이전 "해결" 기록이 새 기준으로 다시 채점됩니다.
 
-## 수정 위치
+## 채점 엔진
 
-- 화면·동작: `public/index.html`, `app.js`, `styles.css`, `workspace.css`
-- 코드 편집기: `public/editor.js`, `editor-tools.js`, `workspace-ui.js`
-- Python 문제·정답 예시: `public/problems.js`
-- C++ 문제·정답 예시: `public/cpp-problems.js`
-- 테스트 입력·기대 출력: `public/judge-cases.js`, `cpp-judge-cases.js`
-- 채점 실행: `public/assessment-runner.js`, `judge.js`, `cpp-judge.js`
-- 사이트 아이콘: `public/favicon.svg` 원본, PNG·ICO·`site.webmanifest`
-
-현재 폴더에 남아 있던 실행 소스와 생성된 문제 데이터를 이전했습니다. 이전 별도 문제 생성기·검증 스크립트는 이 저장소에 포함되어 있지 않습니다. 문제를 수정할 때 입력·출력·예제·해설·테스트를 함께 맞추고, 의미가 바뀌면 해당 문제의 `caseVersion`을 갱신하세요. 기존 문제 ID와 브라우저 저장 키를 임의로 바꾸면 학생 풀이 기록에 영향을 줄 수 있습니다.
+- 페이지를 열면 현재 언어의 엔진을 워커 하나에서 백그라운드로 준비하고, 이후 실행에서 계속 재사용합니다. 시간 초과·중단·엔진 오류가 나면 워커를 새로 만들어 자동으로 다시 준비합니다.
+- 엔진 파일은 `public/engine/<버전>/`에 gzip으로 저장되어 있습니다. 브라우저가 `DecompressionStream`으로 풉니다. `public/_headers`가 이 폴더를 1년간 캐시하도록 설정합니다(버전 폴더라 안전함).
+- 엔진을 바꾸려면 `python-runtime.js`·`cpp-runtime*.js`를 교체한 뒤 `npm run build:engines`로 `engine/`과 `engine-manifest.js`를 다시 만듭니다.
+- `file://`로 열면 압축 파일을 fetch할 수 없으므로 예전 번들을 `<script>`로 읽습니다.
+- 출력 비교는 `feedback.js`의 `compareOutput` 하나로 합니다. 같은 코드를 워커, `verify`, `check`가 모두 사용합니다.
 
 ## Cloudflare 배포
 
-`wrangler.jsonc`는 기존 주소 `coderland-python.wonseokey.workers.dev`의 Worker 이름과 `public/` 정적 파일 폴더를 설정했습니다. 실제 배포 대상이 다른 경우 `name`을 해당 Worker 이름에 맞춰 수정하세요. 계정 ID와 인증 토큰은 저장소에 넣지 않습니다.
+`wrangler.jsonc`는 기존 Worker `coderland-python`과 `public/` 정적 파일 폴더를 사용합니다. `main`에 push하면 Cloudflare Builds가 `npm run build`(=`check`) 후 `npm run deploy`를 실행합니다. [연결 방법](docs/cloudflare-auto-deploy.md)을 참고하세요. 모든 파일은 Cloudflare의 파일당 25MiB 제한보다 작습니다.
 
-자동 배포는 **기존 Worker → Settings → Builds → Connect**에서 `won-seokey/coderland-exam`을 한 번 연결합니다.
+수동 업로드용 ZIP은 `npm run package`로 `releases/`에 생성합니다(Git 제외).
 
-| 설정 | 값 |
-|---|---|
-| Production branch | `main` |
-| Root directory | `/` (저장소 최상위) |
-| Build command | `npm run build` |
-| Deploy command | `npm run deploy` |
-| Assets directory | `public` (Wrangler 설정에 포함) |
+## 아이콘
 
-이후 `main` push마다 문제·실행 파일 검사 후 기존 Worker에 배포합니다. 계정 소유자의 GitHub 접근 허용과 연결 저장이 완료되어야 작동합니다. [연결 방법·검증 절차](docs/cloudflare-auto-deploy.md)에 설정 화면의 입력값을 정리했습니다.
-
-로컬에서 수동 배포하거나 구성을 검사할 때:
-
-```sh
-npm ci
-npm run build
-npm run deploy -- --dry-run
-# 실제 수동 배포가 필요할 때만:
-npx wrangler login
-npm run deploy
-```
-
-Wrangler는 `package.json`에 정확한 버전으로 고정하고 `package-lock.json`으로 관리합니다. `npm run build`는 정적 사이트의 파일·문제 데이터 검사이며 별도의 번들 생성은 없습니다.
-
-공식 설정 참고: [Workers 정적 파일 설정](https://developers.cloudflare.com/workers/static-assets/binding/), [Wrangler 설정](https://developers.cloudflare.com/workers/wrangler/configuration/).
-
-## 수동 업로드 ZIP
-
-Python 3가 설치된 환경에서:
-
-```sh
-npm run package
-```
-
-`releases/프로그래밍_실력테스트_웹배포용.zip`을 생성합니다. 압축 안의 파일이 배포 폴더 최상위에 위치합니다. ZIP을 풀고 전체 파일을 기존 Cloudflare 프로젝트에 업로드하세요. ZIP은 원본 파일의 중복 산출물이므로 Git에서 제외합니다.
-
-[사이트 사용 안내](docs/프로그래밍_실력테스트_사용안내.md)
-
-Python·C++ 런타임의 원저작권과 라이선스는 `public/*runtime.LICENSE.txt`에 있습니다.
-
-## 아이콘 수정
-
-`public/favicon.svg`를 수정하고 `python scripts/generate-icons.py`로 탭·홈 화면용 PNG와 ICO를 갱신합니다. 생성 스크립트에만 Playwright·Pillow와 Microsoft Edge가 필요합니다. 생성된 아이콘 파일을 Git에 함께 포함하며 Cloudflare 빌드는 이 도구 없이 동작합니다.
+`public/favicon.svg`를 수정하고 `python scripts/generate-icons.py`로 PNG·ICO를 갱신합니다.

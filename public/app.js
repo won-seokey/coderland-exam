@@ -1,489 +1,707 @@
-/* Local-first assessment with offline, test-case-based Python grading. */
+/* Coderland problem solving: navigation, problem view, editor state and judging. */
 (() => {
   'use strict';
-  const problems = [...window.PYTHON_PROBLEMS.map(p=>({...p,language:'python',languageLabel:'Python 3'})),...window.CPP_PROBLEMS];
-  const courses = [...window.PYTHON_COURSES.map(c=>({...c,language:'python'})),...window.CPP_COURSES];
-  const caseBank = p => (p.language==='cpp'?window.CPP_JUDGE_CASES:window.PYTHON_JUDGE_CASES);
-  const languages=[{id:'python',label:'Python',first:1,count:65},{id:'cpp',label:'C++',first:66,count:65}];
-  const courseProblems = () => problems.filter(p => p.course === currentProblem().course);
-  const caseVersion = p => p.caseVersion || window.PYTHON_JUDGE_CASES.version;
   const $ = id => document.getElementById(id);
-  // Keep the older problem set's drafts intact, without mixing them into new questions.
-  const KEY = 'coderland-python-assessment-easy20-v3';
-  let storageAvailable = true;
-  let loaded = {};
-  try { loaded = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; }
-  catch { storageAvailable = false; }
+  const DATA = window.PROBLEM_SET, CASES = window.JUDGE_CASES.cases, Feedback = window.Feedback;
+  const problems = DATA.problems;
+  const byId = new Map(problems.map(p => [p.id, p]));
+  const KEY = 'coderland-exam-v4', OLD_KEY = 'coderland-python-assessment-easy20-v3', PREFS = 'coderland-exam-prefs';
+  const workspace = $('workspace'), editor = $('code-editor');
+
+  /* ------------------------------ storage ------------------------------ */
+  const readJSON = key => { try { return JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch { return {}; } };
+  const saved = readJSON(KEY), prefs = readJSON(PREFS);
+  const obj = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
   const state = {
-    codes: loaded.codes && typeof loaded.codes === 'object' ? loaded.codes : {},
-    memos: loaded.memos && typeof loaded.memos === 'object' ? loaded.memos : {},
-    completed: loaded.completed && typeof loaded.completed === 'object' ? loaded.completed : {},
-    grades: loaded.grades && typeof loaded.grades === 'object' ? loaded.grades : {},
-    archived: Array.isArray(loaded.archived) ? loaded.archived : [],
-    problemVersions: {...loaded.problemVersions},
-    exam: loaded.exam === true,
-    elapsed: Number.isFinite(loaded.elapsed) && loaded.elapsed >= 0 ? loaded.elapsed : 0,
-    startedAt: Number.isFinite(loaded.startedAt) && loaded.startedAt > 0 && loaded.startedAt <= Date.now() ? loaded.startedAt : null
+    codes: obj(saved.codes), memos: obj(saved.memos), results: obj(saved.results), solved: obj(saved.solved),
+    exam: saved.exam === true, elapsed: Number.isFinite(saved.elapsed) ? saved.elapsed : 0,
+    startedAt: Number.isFinite(saved.startedAt) && saved.startedAt <= Date.now() ? saved.startedAt : null,
+    last: typeof saved.last === 'string' ? saved.last : '', filter: 'all'
   };
-  // Revised intermediate statements must not inherit unrelated drafts or scores.
-  for (const p of problems) {
-    if (p.course === 'intermediate' && state.problemVersions[p.id] !== p.caseVersion) {
-      if (p.id in state.codes || p.id in state.memos || p.id in state.grades || state.completed[p.id]) {
-        state.archived.push({id:p.id,revision:state.problemVersions[p.id] || '2026-11-10.courses-v1',code:state.codes[p.id] || '',memo:state.memos[p.id] || '',grade:state.grades[p.id] || null,completed:!!state.completed[p.id]});
-      }
-      for (const bucket of ['codes','memos','grades','completed']) delete state[bucket][p.id];
-    }
-    state.problemVersions[p.id]=p.caseVersion;
-  }
-  let current = 1;
-  let toastTimeout;
-  let editorOpen = true;
-  let activeJob = null;
-  const judgeViews = {};
-  const verdicts = {AC:'정답', WA:'오답', RE:'실행 오류', CE:'문법 오류', TLE:'시간 초과', OLE:'출력 초과', CANCELLED:'중단됨', ENGINE_ERROR:'실행 환경 오류', LOADING:'준비 중', RUNNING:'채점 중'};
-
-  const verdict = (status,p) => status==='CE'&&p.language==='cpp'?'컴파일 오류':(verdicts[status] || status);
-
-  function element(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-  function toast(message, solved=false) {
-    clearTimeout(toastTimeout);
-    $('toast').textContent = message;
-    $('toast').classList.toggle('solved',solved);
-    if(solved){
-      const colors=['#ffbf47','#38c598','#729cff','#ec7ca9'];
-      for(let i=0;i<16;i++){
-        const piece=document.createElement('i');
-        piece.setAttribute('aria-hidden','true');
-        const angle=Math.PI*(i+0.5)/16;
-        piece.style.setProperty('--x',Math.cos(angle)*125+'px');
-        piece.style.setProperty('--y',-Math.sin(angle)*(65+i%3*22)+'px');
-        piece.style.setProperty('--color',colors[i%colors.length]);
-        $('toast').append(piece);
-      }
-    }
-    $('toast').classList.add('visible');
-    toastTimeout = setTimeout(() => $('toast').classList.remove('visible'), 2800);
-  }
+  let storageOK = true;
   function save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify(state));
-      storageAvailable = true;
+      const {filter, ...data} = state;
+      localStorage.setItem(KEY, JSON.stringify(data));
+      storageOK = true;
+      $('save-status').textContent = '자동 저장됨';
     } catch {
-      if (storageAvailable) toast('브라우저 저장 공간을 사용할 수 없어요. 전체 풀이를 내려받아 보관하세요.');
-      storageAvailable = false;
+      if (storageOK) toast('이 브라우저에 저장할 수 없어요. 메뉴에서 풀이를 내려받아 보관하세요.');
+      storageOK = false;
+      $('save-status').textContent = '저장 안 됨';
     }
-    $('save-status').textContent = storageAvailable ? '이 브라우저에 저장됨' : '임시 보관 중 · 내려받기 권장';
   }
-  function starter(problem) {
-    if(problem.language==='cpp')return `// ${problem.id} · ${problem.title}\n#include <iostream>\nusing namespace std;\n\nint main() {\n    // cin으로 입력받고 cout으로 결과를 출력하세요.\n    \n    return 0;\n}\n`;
+  const savePrefs = () => { try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch {} };
 
-    return `# ${problem.id} · ${problem.title}\n# 표준 입력: input() · 표준 출력: print()\n\n`;
-  }
-  function currentProblem() { return problems[current - 1]; }
-  function sourceFor(problem) {
-    return typeof state.codes[problem.id] === 'string' ? state.codes[problem.id] : starter(problem);
-  }
-  function gradeMatches(problem, record) {
-    return record && record.code === sourceFor(problem) && record.suiteVersion === caseVersion(problem);
-  }
-  function updateProgress() {
-    const count = problems.filter(p => state.completed[p.id] === true).length;
-    $('completed-count').replaceChildren(document.createTextNode(String(count)), element('span', '', `/ ${problems.length}`));
-    $('progress-fill').style.width = `${courseProblems().filter(p => state.completed[p.id]).length * 100 / courseProblems().length}%`;
-    $('completed-checkbox').checked = state.completed[currentProblem().id] === true;
-    $('grade-score').textContent = String(courseProblems().reduce((score, p) => score + (gradeMatches(p, state.grades[p.id]) && state.grades[p.id].status === 'AC' ? p.points : 0), 0));
-  }
-  function renderNavigation() {
-    const nav = $('problem-list');
-    const previousScroll=nav.scrollTop;
-    nav.replaceChildren();
-    $('language-selector').replaceChildren(...languages.map(language=>{
-      const button=element('button','language-button'+(language.id===currentProblem().language?' active':''),`${language.label} · ${language.count}`);
-      button.type='button';button.dataset.language=language.id;button.setAttribute('aria-pressed',String(language.id===currentProblem().language));
-      button.addEventListener('click',()=>{$('problem-search').value='';navigate(language.first);});return button;
-    }));
-    $('course-selector').replaceChildren(...courses.filter(c=>c.language===currentProblem().language).map(course => {
-      const button=element('button','course-button'+(course.id===currentProblem().course?' active':''),course.label);
-      button.type='button';button.dataset.course=course.id;button.setAttribute('aria-pressed',String(course.id===currentProblem().course));
-      button.addEventListener('click',()=>{$('problem-search').value='';navigate(problems.find(p=>p.course===course.id).level);});return button;
-    }));
-    $('course-progress').textContent=`${currentProblem().languageLabel} · ${currentProblem().courseLabel} · ${courseProblems().filter(p=>state.completed[p.id]).length} / ${courseProblems().length} 완료`;
-    $('score-course').textContent=currentProblem().courseLabel;
-
-    let lastUnit='';
-    const query=$('problem-search').value.trim().toLowerCase();
-    for (const p of courseProblems().filter(p=>!query||`${p.title} ${p.id} ${p.unit} ${p.courseIndex}`.toLowerCase().includes(query))) {
-      if (p.unit !== lastUnit) {
-        nav.append(element('h3','nav-unit-heading',p.unit));
-        lastUnit=p.unit;
-      }
-      const button = element('button', `problem-nav-item${p.level === current ? ' active' : ''}`);
-      button.type = 'button';
-      button.dataset.level = p.level;
-      button.setAttribute('aria-label', `문제 ${p.level}, 난이도 ${p.difficulty}, ${p.title}${state.completed[p.id] ? ', 풀이 완료 기록' : ''}`);
-      if (p.level === current) button.setAttribute('aria-current', 'page');
-      button.append(element('span', 'nav-number', String(p.courseIndex).padStart(2, '0')), element('span', 'nav-text', p.title));
-      const accepted = gradeMatches(p, state.grades[p.id]) && state.grades[p.id].status === 'AC';
-      const status = element('span', `nav-status${accepted ? ' accepted' : (state.completed[p.id] === true ? ' done' : '')}`, accepted ? '✓' : '');
-      if (accepted) button.setAttribute('aria-label', `문제 ${p.level}, 난이도 ${p.difficulty}, ${p.title}, 현재 코드 정답 판정`);
-      status.setAttribute('aria-hidden', 'true');
-      button.append(status);
-      nav.append(button);
-    }
-    nav.scrollTop=previousScroll;
-    const selected=nav.querySelector('[aria-current="page"]');
-    if(!nav.querySelector('.problem-nav-item'))nav.append(element('p','nav-empty','검색 결과가 없습니다.'));
-    if(!selected)return;
-    const bounds=nav.getBoundingClientRect(), box=selected.getBoundingClientRect();
-    if (box.bottom>bounds.bottom) nav.scrollTop+=box.bottom-bounds.bottom+8;
-    else if (box.top<bounds.top+28) nav.scrollTop-=bounds.top+28-box.top;
-  }
-  function section(title, paragraphs) {
-    const node = element('section');
-    node.append(element('h3', 'section-heading', title));
-    const body = element('div', 'section-body');
-    for (const paragraph of paragraphs) body.append(element('p', '', paragraph));
-    node.append(body);
+  /* ------------------------------ helpers ------------------------------ */
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
     return node;
   }
-  function renderSamples(problem, parent) {
-    const node = element('section');
-    node.append(element('h3', 'section-heading', '입출력 예제'));
-    problem.samples.forEach((sample, index) => {
-      const grid = element('div', 'sample-grid');
-      for (const type of ['input', 'output']) {
-        const box = element('div', 'sample-box');
-        const heading = element('div', 'sample-header');
-        heading.append(element('span', '', `예제 ${type === 'input' ? '입력' : '출력'} ${index + 1}`));
-        const button = element('button', 'copy-button', '복사');
-        button.type = 'button';
-        button.dataset.sample = String(index);
-        button.dataset.copyType = type;
-        button.setAttribute('aria-label', `예제 ${type === 'input' ? '입력' : '출력'} ${index + 1} 복사`);
-        heading.append(button);
-        box.append(heading, element('pre', '', sample[type]));
-        grid.append(box);
-      }
-      node.append(grid);
-      const explanation = element('p', 'sample-explanation');
-      explanation.append(element('strong', '', '예제 설명  '), document.createTextNode(sample.explanation));
-      node.append(explanation);
-    });
-    parent.append(node);
+  let toastTimer;
+  function toast(message) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = message;
+    $('toast').classList.add('visible');
+    toastTimer = setTimeout(() => $('toast').classList.remove('visible'), 2600);
   }
-  function renderLearning(problem) {
-    $('hint-details').open = false;
-    $('solution-details').open = false;
-    $('hints-content').replaceChildren();
-    problem.hints.forEach((hint, index) => {
-      const details = element('details', 'hint-step');
-      details.append(element('summary', '', `힌트 ${index + 1} 펼치기`), element('p', '', hint));
-      $('hints-content').append(details);
-    });
-    const steps = element('ol');
-    for (const step of problem.approach) steps.append(element('li', '', step));
-    const code = element('pre');
-    code.append(element('code', '', problem.solution));
-    $('solution-content').replaceChildren(steps, element('p', 'complexity-note', problem.complexity), element('h4', '', `${problem.languageLabel} 참고 풀이`), code);
+  const isSolved = p => state.solved[p.id] === p.caseVersion;
+  const isWrong = p => !isSolved(p) && state.results[p.id] && state.results[p.id].caseVersion === p.caseVersion && state.results[p.id].status !== 'AC';
+  const courseOf = (language, course) => problems.filter(p => p.language === language && p.course === course);
+  const starter = p => p.language === 'cpp'
+    ? `#include <iostream>\nusing namespace std;\n\nint main() {\n    \n    return 0;\n}\n`
+    : `# ${p.index}. ${p.title}\n\n`;
+  const codeFor = p => (typeof state.codes[p.id] === 'string' ? state.codes[p.id] : starter(p));
+
+  /* ------------------------------ routing ------------------------------ */
+  let current = byId.get(location.hash.slice(1)) || byId.get(state.last) || problems[0];
+  function go(id, focus = true) {
+    const next = byId.get(id);
+    if (!next || next === current) return;
+    storeCode();
+    current = next;
+    if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
+    render(focus);
   }
-  function updateMode() {
-    $('practice-mode').classList.toggle('active', !state.exam);
-    $('exam-mode').classList.toggle('active', state.exam);
-    $('practice-mode').setAttribute('aria-pressed', String(!state.exam));
-    $('exam-mode').setAttribute('aria-pressed', String(state.exam));
-    $('mode-description').textContent = state.exam ? '힌트·해설 비공개' : '학습 개념·힌트·참고 풀이 제공';
-    $('learning-section').hidden = state.exam;
-    $('exam-notice').hidden = !state.exam;
-    $('topic-tags').hidden = state.exam;
-    $('concept-card').hidden = state.exam;
-    $('concept-details').hidden = state.exam;
-    $('problem-list').classList.toggle('exam-navigation',state.exam);
-    if (state.exam) {
-      $('hint-details').open = false;
-      $('solution-details').open = false;
+  window.addEventListener('hashchange', () => { const p = byId.get(location.hash.slice(1)); if (p && p !== current) { storeCode(); current = p; render(true); } });
+
+  /* ------------------------------ top bar ------------------------------ */
+  function renderTopbar() {
+    $('language-tabs').replaceChildren(...DATA.languages.map(language => {
+      const button = el('button', '', language.label);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(language.id === current.language));
+      button.addEventListener('click', () => {
+        if (language.id === current.language) return;
+        const twin = problems.find(p => p.language === language.id && p.slug === current.slug);
+        go(twin.id, false);
+      });
+      return button;
+    }));
+    $('course-tabs').replaceChildren(...DATA.courses.map(course => {
+      const list = courseOf(current.language, course.id);
+      const button = el('button', 'course-tab');
+      button.type = 'button';
+      button.title = course.summary;
+      button.append(el('span', '', course.label), el('small', '', `${list.filter(isSolved).length}/${list.length}`));
+      if (course.id === current.course) button.setAttribute('aria-current', 'true');
+      button.addEventListener('click', () => {
+        if (course.id === current.course) return;
+        const target = list.find(p => !isSolved(p)) || list[0];
+        go(target.id);
+      });
+      return button;
+    }));
+  }
+
+  /* ------------------------------ sidebar ------------------------------ */
+  function renderSidebar() {
+    const list = courseOf(current.language, current.course);
+    const solved = list.filter(isSolved).length;
+    const score = list.filter(isSolved).reduce((sum, p) => sum + p.points, 0);
+    $('score-label').textContent = `${current.languageLabel} ${current.courseLabel} 점수`;
+    $('score-value').textContent = String(score);
+    $('score-fill').style.width = `${score}%`;
+    $('score-detail').textContent = `${solved} / ${list.length} 문제 해결`;
+    for (const button of $('filter-tabs').children) button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
+    const query = $('problem-search').value.trim().toLowerCase();
+    const nav = $('problem-list'), scroll = nav.scrollTop, nodes = [];
+    let unit = '';
+    for (const p of list) {
+      if (query && !`${p.title} ${p.index} ${p.unit} ${p.topics.join(' ')}`.toLowerCase().includes(query)) continue;
+      if (state.filter === 'todo' && isSolved(p)) continue;
+      if (state.filter === 'wrong' && !isWrong(p)) continue;
+      if (p.unit !== unit) { unit = p.unit; nodes.push(el('h2', 'unit-heading', unit)); }
+      const button = el('button', 'problem-link');
+      button.type = 'button';
+      button.dataset.id = p.id;
+      const status = isSolved(p) ? 'solved' : isWrong(p) ? 'wrong' : '';
+      const dot = el('span', 'status-dot ' + status, status === 'solved' ? '✓' : status === 'wrong' ? '!' : '');
+      dot.setAttribute('aria-hidden', 'true');
+      button.append(el('span', 'num', String(p.index).padStart(2, '0')), el('span', 'name', p.title), dot);
+      button.setAttribute('aria-label', `${p.index}번 ${p.title}${status === 'solved' ? ', 해결함' : status === 'wrong' ? ', 아직 틀림' : ''}`);
+      if (p === current) button.setAttribute('aria-current', 'page');
+      nodes.push(button);
     }
+    if (!nodes.length) nodes.push(el('p', 'list-empty', state.filter === 'todo' ? '모든 문제를 해결했어요! 🎉' : '해당하는 문제가 없어요.'));
+    nav.replaceChildren(...nodes);
+    nav.scrollTop = scroll;
+    nav.querySelector('[aria-current="page"]')?.scrollIntoView({block: 'nearest'});
   }
-  function updateLineCount() {
-    window.CodeEditor?.sync();
-    $('line-count').textContent = `${$('code-editor').value.split('\n').length}줄`;
+  $('problem-list').addEventListener('click', event => {
+    const button = event.target.closest('[data-id]');
+    if (!button) return;
+    go(button.dataset.id);
+    workspace.classList.remove('sidebar-open');
+    setView('problem');
+  });
+  $('filter-tabs').addEventListener('click', event => {
+    const button = event.target.closest('[data-filter]');
+    if (button) { state.filter = button.dataset.filter; renderSidebar(); }
+  });
+  $('problem-search').addEventListener('input', renderSidebar);
+
+  /* ------------------------------ problem ------------------------------ */
+  function section(title, paragraphs) {
+    const node = el('section');
+    node.append(el('h2', '', title));
+    for (const text of paragraphs) node.append(el('p', '', text));
+    return node;
   }
-  function render(focus = false) {
-    const p = currentProblem();
-    document.title = `${p.languageLabel} ${p.courseLabel} ${p.courseIndex}. ${p.title} | 코더랜드 프로그래밍 테스트`;
-    $('problem-id').textContent = p.id;
-    $('level-badge').replaceChildren(element('small', '', 'LEVEL'), element('strong', '', p.difficulty));
-    $('problem-subtitle').textContent = p.subtitle;
-    $('problem-title').textContent = p.title;
+  function renderProblem() {
+    const p = current;
+    document.title = `${p.title} · ${p.languageLabel} ${p.courseLabel} | 코더랜드 문제풀이`;
+    $('problem-course').textContent = `${p.languageLabel} ${p.courseLabel} ${String(p.index).padStart(2, '0')}`;
+    $('problem-unit').textContent = p.unit;
+    $('problem-title').textContent = `${p.index}. ${p.title}`;
+    const stars = $('problem-stars');
+    stars.replaceChildren(document.createTextNode('★'.repeat(p.stars)), el('span', '', '★'.repeat(3 - p.stars)));
+    stars.setAttribute('aria-label', `난이도 ${p.stars} / 3`);
     $('problem-minutes').textContent = `권장 ${p.minutes}분`;
     $('problem-points').textContent = `${p.points}점`;
-    $('topic-tags').replaceChildren(...p.topics.map(topic => element('span', 'topic-tag', topic)));
-    $('difficulty-line').replaceChildren(...Array.from({length: 10}, (_, i) => element('span', i < p.difficulty ? 'filled' : '')));
-    $('difficulty-line').setAttribute('aria-label', `자체 난이도 ${p.difficulty} / 10 · 문제 ${p.level} / ${problems.length}`);
-    $('concept-unit').textContent=p.unit;
-    $('concept-goal').textContent=p.concept;
-    $('concept-input').textContent=p.ioCheck[0];
-    $('concept-output').textContent=p.ioCheck[1];
+    const badge = $('problem-state');
+    badge.className = 'state-badge ' + (isSolved(p) ? 'solved' : isWrong(p) ? 'wrong' : '');
+    badge.textContent = isSolved(p) ? '✓ 해결함' : isWrong(p) ? '다시 도전' : '';
+    $('problem-goal').textContent = p.goal;
     const content = $('problem-content');
     content.replaceChildren(section('문제', p.description), section('입력', p.input), section('출력', p.output));
-    const constraintSection = element('section');
-    constraintSection.append(element('h3', 'section-heading', '제한'));
-    const list = element('ul', 'constraints');
-    for (const c of p.constraints) list.append(element('li', '', c));
-    constraintSection.append(list);
-    content.append(constraintSection);
-    renderSamples(p, content);
-    renderLearning(p);
-    $('editor-filename').textContent = `${p.id}.${p.language==='cpp'?'cpp':'py'}`;
-    $('code-editor').dataset.language=p.language;
-    $('editor-language').textContent=p.languageLabel;
-    $('download-code').textContent=p.language==='cpp'?'.cpp 내려받기 ↓':'.py 내려받기 ↓';
-    $('code-editor').setAttribute('aria-label',`${p.languageLabel} 코드 입력`);
-    $('judge-language-help').textContent=p.language==='cpp'?'C++17 · 첫 채점 시 컴파일러 준비':'Python 3 · 첫 채점 시 실행 엔진 준비';
+    const limits = el('section');
+    limits.append(el('h2', '', '제한'));
+    const ul = el('ul', 'constraints');
+    for (const c of p.constraints) ul.append(el('li', '', c));
+    limits.append(ul);
+    content.append(limits);
+    const samples = el('section');
+    samples.append(el('h2', '', '예제'));
+    p.samples.forEach((sample, i) => {
+      const box = el('div', 'sample'), grid = el('div', 'sample-grid');
+      for (const kind of ['input', 'output']) {
+        const cell = el('div'), head = el('div', 'sample-head');
+        head.append(el('span', '', `예제 ${kind === 'input' ? '입력' : '출력'} ${i + 1}`));
+        const actions = el('span');
+        const copy = el('button', '', '복사');
+        copy.type = 'button'; copy.dataset.copy = kind; copy.dataset.sample = i;
+        copy.setAttribute('aria-label', `예제 ${kind === 'input' ? '입력' : '출력'} ${i + 1} 복사`);
+        actions.append(copy);
+        if (kind === 'input') {
+          const use = el('button', '', '직접 실행에 넣기');
+          use.type = 'button'; use.dataset.use = i;
+          actions.prepend(use);
+        }
+        head.append(actions);
+        cell.append(head, el('pre', '', sample[kind]));
+        grid.append(cell);
+      }
+      box.append(grid);
+      if (sample.note) box.append(el('p', 'sample-note', sample.note));
+      samples.append(box);
+    });
+    content.append(samples);
+    // Hints and solution
+    const hints = $('hint-list');
+    hints.replaceChildren(...p.hints.map((hint, i) => {
+      const d = el('details', 'hint');
+      d.append(el('summary', '', `힌트 ${i + 1}${i === p.hints.length - 1 ? ` · ${p.language === 'cpp' ? 'C++' : '파이썬'} 문법` : ''}`), el('p', '', hint));
+      return d;
+    }));
+    $('solution-details').open = false;
+    const steps = el('ol');
+    for (const step of p.approach) steps.append(el('li', '', step));
+    const code = el('pre');
+    code.append(el('code', '', p.solution));
+    $('solution-content').replaceChildren(steps, code);
+    $('learning').hidden = state.exam;
+    $('exam-notice').hidden = !state.exam;
+    $('problem-memo').value = state.memos[p.id] || '';
+    const list = courseOf(p.language, p.course);
+    $('pager-label').textContent = `${p.index} / ${list.length}`;
+    $('prev-button').disabled = p.index === 1;
+    $('next-button').disabled = p.index === list.length;
+  }
+  $('problem-content').addEventListener('click', async event => {
+    const copy = event.target.closest('[data-copy]'), use = event.target.closest('[data-use]');
+    if (copy) {
+      const text = current.samples[Number(copy.dataset.sample)][copy.dataset.copy];
+      try { await navigator.clipboard.writeText(text); toast('복사했어요.'); }
+      catch { toast('복사할 수 없어요. 직접 선택해서 복사해 주세요.'); }
+    }
+    if (use) {
+      $('custom-input').value = current.samples[Number(use.dataset.use)].input;
+      setConsoleTab('custom'); setView('code');
+      $('custom-input').focus();
+    }
+  });
+  $('prev-button').addEventListener('click', () => step(-1));
+  $('next-button').addEventListener('click', () => step(1));
+  function step(delta) {
+    const list = courseOf(current.language, current.course);
+    const next = list[list.indexOf(current) + delta];
+    if (next) go(next.id);
+  }
+  $('problem-memo').addEventListener('input', () => { state.memos[current.id] = $('problem-memo').value; save(); });
+
+  /* ------------------------------ editor ------------------------------ */
+  function renderEditor() {
+    const p = current;
+    editor.dataset.language = p.language;
+    editor.value = codeFor(p);
+    editor.scrollTop = 0; editor.scrollLeft = 0;
+    $('editor-filename').textContent = p.language === 'cpp' ? 'main.cpp' : 'main.py';
+    $('language-dot').className = 'language-dot ' + p.language;
+    editor.setAttribute('aria-label', `${p.languageLabel} 코드 편집기`);
     window.EditorTools?.close();
-    $('code-editor').value = typeof state.codes[p.id] === 'string' ? state.codes[p.id] : starter(p);
-    $('code-editor').scrollTop=0;$('code-editor').scrollLeft=0;
-    $('problem-memo').value = typeof state.memos[p.id] === 'string' ? state.memos[p.id] : '';
-    $('pagination-label').textContent = `${p.courseLabel} ${String(p.courseIndex).padStart(2, '0')} / ${courseProblems().length}`;
-    $('previous-button').disabled = p.courseIndex === 1;
-    $('next-button').disabled = p.courseIndex === courseProblems().length;
-    updateLineCount();
-    renderNavigation();
-    updateProgress();
-    updateMode();
-    renderJudge();
-    $('save-status').textContent = storageAvailable ? '코드·메모 자동 저장' : '임시 보관 중 · 내려받기 권장';
-    if (focus) {
-      $('problem-panel').scrollTop=0;
-      $('problem-title').focus({preventScroll: true});
-    }
+    window.CodeEditor?.sync();
   }
-  function navigate(level) {
-    if (level < 1 || level > problems.length) return;
-    if (current === level) return;
-    location.hash = String(level);
-    current = level;
-    render(true);
+  function storeCode() {
+    if (editor.value !== codeFor(current)) { state.codes[current.id] = editor.value; save(); }
   }
-  function readHash() {
-    const hash = location.hash.slice(1);
-    return /^[1-9]\d*$/.test(hash) && Number(hash)<=problems.length ? Number(hash) : 1;
-  }
-  function setEditor(open) {
-    editorOpen = open;
-    $('editor-panel').hidden = !open;
-    $('workspace').classList.toggle('editor-open', open);
-    $('code-toggle').setAttribute('aria-expanded', String(open));
-    $('code-toggle').textContent = open ? '편집기 접기' : '코드 편집기 열기';
-    if (open) $('code-editor').focus({preventScroll: false});
-  }
-  async function copyText(text) {
-    try {
-      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
-      else {
-        const previous = document.activeElement;
-        const area = element('textarea');
-        area.value = text;
-        area.style.cssText = 'position:fixed;left:-9999px;top:0';
-        document.body.append(area);
-        area.select();
-        const ok = document.execCommand('copy');
-        area.remove();
-        if (previous instanceof HTMLElement) previous.focus({preventScroll: true});
-        if (!ok) throw new Error('copy unavailable');
-      }
-      toast('예제를 복사했어요.');
-    } catch { toast('복사할 수 없어요. 예제 텍스트를 직접 선택해 복사해 주세요.'); }
-  }
-  function download(filename, content, type) {
-    const url = URL.createObjectURL(new Blob([content], {type}));
-    const anchor = element('a');
-    anchor.href = url;
-    anchor.download = filename;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-  }
-  function elapsedNow() {
-    return state.elapsed + (state.startedAt ? Math.max(0, Date.now() - state.startedAt) : 0);
-  }
-  function updateTimer() {
-    const seconds = Math.floor(elapsedNow() / 1000);
-    $('timer-display').textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(v => String(v).padStart(2, '0')).join(':');
-    $('timer-toggle').textContent = state.startedAt ? '일시정지' : '시작';
-    $('timer-toggle').setAttribute('aria-label', state.startedAt ? '타이머 일시정지' : '타이머 시작');
-  }
-
-  function renderJudge() {
-    const p = currentProblem();
-    const view = activeJob?.id === p.id ? activeJob.view : (judgeViews[p.id] || state.grades[p.id]);
-    const cases = caseBank(p)?.problems[p.id] || [];
-    $('judge-case-count').textContent = String(cases.length || 19);
-    $('run-samples').disabled = Boolean(activeJob);
-    $('judge-submit').disabled = Boolean(activeJob);
-    $('judge-stop').hidden = !activeJob;
-    $('judge-results').hidden = !view;
-    if (!view) return;
-    const publicOnly = view.kind === 'samples';
-    const title = publicOnly ? '예제 실행 결과' : '전체 채점 결과';
-    $('judge-results-title').textContent = title;
-    $('judge-result-badge').textContent = view.status === 'AC' && publicOnly ? '예제 통과' : (verdict(view.status,p));
-    $('judge-result-badge').className = view.status === 'AC' ? 'accepted' : (['LOADING','RUNNING','CANCELLED'].includes(view.status) ? 'neutral' : 'failed');
-    const results = view.results || [];
-    let summary;
-    if (view.status === 'LOADING' && view.loadingPhase==='cases') summary='채점 데이터를 준비하고 있습니다…';
-    else if (view.status === 'LOADING' && p.language==='cpp') summary=view.loadingPhase==='compiling'?'C++ 코드를 컴파일하고 있어요…':'첫 실행을 위해 C++ 컴파일러를 준비하고 있어요. 준비 중에도 코드를 작성할 수 있어요.';
-    else if (view.status === 'LOADING') summary = view.loadingPhase === 'downloading' ? '첫 채점을 위해 Python 실행 파일을 불러오고 있어요. 준비 중에도 코드는 작성할 수 있어요.' : 'Python 실행 환경을 준비하고 있어요…';
-    else if (view.status === 'RUNNING') summary = `테스트 ${Math.min(results.length + 1, view.total)} / ${view.total} 실행 중 · ${view.passed || 0}개 통과`;
-    else if (view.status === 'AC') summary = publicOnly ? `예제 ${view.total}개 통과. 정답 판정은 전체 채점을 실행해 주세요.` : `${view.passed} / ${view.total}개 테스트 통과 · ${p.points}점`;
-    else summary = `${view.passed || 0} / ${view.total}개 테스트 통과 · ${verdict(view.status,p)}`;
-    $('judge-summary').textContent = summary;
-    $('judge-stale').hidden = gradeMatches(p, view);
-    $('judge-progress').max = view.total || 1;
-    $('judge-progress').value = results.length;
-    $('judge-error').hidden = !view.error;
-    $('judge-error').textContent = view.error || '';
-    const rows = [];
-    for (let i = 0; i < view.total; i++) {
-      const test = (publicOnly ? p.samples : cases)[i];
-      const result = results.find(r => r.index === i);
-      const running = view.status === 'RUNNING' && view.activeIndex === i && !result;
-      const row = element('div', 'judge-case');
-      const head = element('div', 'judge-case-line');
-      const isPublic = publicOnly || (test?.public ?? (i<2));
-      const name = isPublic ? `예제 ${i + 1}` : `추가 검증 ${i - 1}`;
-      head.append(element('span', '', name), element('span', result?.status === 'AC' ? 'case-pass' : (result ? 'case-fail' : 'case-wait'), result ? (result.status === 'AC' ? '통과' : (verdict(result.status,p))) : (running ? '실행 중' : (['LOADING','RUNNING'].includes(view.status) ? '대기' : '미실행'))));
-      row.append(head);
-      if (result && result.status !== 'AC') {
-        if (result.actual !== null && result.actual !== undefined) {
-          const details = element('details');
-          details.append(element('summary', '', '예상 출력과 내 출력 비교'));
-          details.append(element('p', '', '테스트 입력'),element('pre','',result.input || '(빈 입력)'),element('p', '', '예상 출력'), element('pre', '', result.expected || '(출력 없음)'), element('p', '', '내 출력'), element('pre', '', result.actual || '(출력 없음)'));
-          if(result.truncated)details.append(element('p','','긴 입력·출력은 앞 6,000자만 표시합니다.'));
-          row.append(details);
-        }
-        if (result.error) row.append(element('pre', 'case-error', result.error));
-      }
-      rows.push(row);
-    }
-    $('judge-case-results').replaceChildren(...rows);
-  }
-
-  function startJudge(kind) {
-    if (activeJob) return;
-    const p = currentProblem();
-    if (!window.AssessmentRunner || !(p.language==='cpp'?window.CppJudge:window.PythonJudge)) {
-      toast('채점 파일을 찾을 수 없어요. 배포 ZIP의 파일을 모두 같은 폴더에 놓아 주세요.');return;
-    }
-    const code = $('code-editor').value;
-    if (!code.trim()) { toast('먼저 코드를 작성해 주세요.');return; }
-    state.codes[p.id] = code;save();
-    const cases = kind === 'samples' ? p.samples.map(s => ({input:s.input+'\n',output:s.output,public:true,mode:'tokens'})) : (caseBank(p)?.problems[p.id] || Array.from({length:19},(_,i)=>({public:i<2})));
-    const view = {kind,code,suiteVersion:caseVersion(p),status:'LOADING',passed:0,total:cases.length,results:[],activeIndex:-1};
-    const job = {id:p.id,view,runner:null};
-    activeJob = job;judgeViews[p.id] = view;
-    renderJudge();
-    job.runner = window.AssessmentRunner.run({problem:p,kind,code,onEvent(event) {
-      if (activeJob !== job) return;
-      if (event.type === 'loading') view.loadingPhase = event.phase;
-      else if (event.type === 'ready') view.status = 'RUNNING';
-      else if (event.type === 'case-start') { view.status = 'RUNNING';view.activeIndex = event.index; }
-      else if (event.type === 'case-result') {
-        view.results.push(event);
-        if (event.status === 'AC') view.passed++;
-      } else if (event.type === 'complete') {
-        Object.assign(view,{status:event.status,passed:event.passed,total:event.total,error:event.error || '',at:new Date().toISOString()});
-        if (event.status === 'TLE' && event.index >= 0 && !view.results.some(r => r.index === event.index)) view.results.push({index:event.index,status:'TLE',error:event.error});
-        activeJob = null;
-        if (kind === 'all' && !['CANCELLED','ENGINE_ERROR'].includes(event.status)) {
-          state.grades[p.id] = {...view,results:view.results.map(result => ({...result}))};
-          if (event.status === 'AC' && gradeMatches(p, view)) state.completed[p.id] = true;
-          save();
-        }
-        updateProgress();renderNavigation();
-        if(kind==='all' && event.status==='AC' && gradeMatches(p,view)) toast(`✓ ${p.id} 해결! · ${p.points}점`,true);
-        else toast(`${p.id} · ${event.status === 'AC' && kind === 'samples' ? '예제 통과' : (verdict(event.status,p))}`);
-      }
-      renderJudge();
-    }});
-  }
-
-  $('problem-list').addEventListener('click', e => {
-    const button = e.target.closest('[data-level]');
-    if (button) navigate(Number(button.dataset.level));
+  let saveTimer;
+  editor.addEventListener('input', () => {
+    state.codes[current.id] = editor.value;
+    $('save-status').textContent = '저장 중…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 400);
+    if (views[current.id] && views[current.id].code !== editor.value && !views[current.id].stale) { views[current.id].stale = true; renderConsole(); }
   });
-  window.addEventListener('hashchange', () => { const level=readHash();if(current!==level){current=level;render(true);} });
-  $('previous-button').addEventListener('click', () => navigate(current - 1));
-  $('next-button').addEventListener('click', () => navigate(current + 1));
-  $('practice-mode').addEventListener('click', () => { state.exam = false; updateMode(); save(); });
-  $('exam-mode').addEventListener('click', () => { state.exam = true; updateMode(); save(); });
-  $('code-toggle').addEventListener('click', () => setEditor(!editorOpen));
-  $('editor-close').addEventListener('click', () => { setEditor(false); $('code-toggle').focus(); });
-  $('completed-checkbox').addEventListener('change', e => {
-    state.completed[currentProblem().id] = e.target.checked;
-    save(); updateProgress(); renderNavigation();
-    toast(e.target.checked ? '풀이 완료로 기록했어요. 채점 결과는 별도로 확인하세요.' : '완료 기록을 해제했어요.');
-  });
-  $('code-editor').addEventListener('input', () => {
-    state.codes[currentProblem().id] = $('code-editor').value;
-    updateLineCount(); save(); updateProgress();renderNavigation();renderJudge();
-  });
-  $('problem-memo').addEventListener('input', () => { state.memos[currentProblem().id] = $('problem-memo').value; save(); });
-  $('problem-content').addEventListener('click', e => {
-    const button = e.target.closest('[data-copy-type]');
-    if (button) copyText(currentProblem().samples[Number(button.dataset.sample)][button.dataset.copyType]);
-  });
-  $('download-code').addEventListener('click', () => { download(`${currentProblem().id}.${currentProblem().language==='cpp'?'cpp':'py'}`, $('code-editor').value, 'text/plain;charset=utf-8'); toast('현재 문제의 코드 파일을 내려받아요.'); });
-  $('run-samples').addEventListener('click', () => startJudge('samples'));
-  $('judge-submit').addEventListener('click', () => startJudge('all'));
-  $('judge-stop').addEventListener('click', () => activeJob?.runner?.cancel());
   $('reset-code').addEventListener('click', () => {
-    if (!confirm('현재 문제의 코드를 기본 틀로 되돌릴까요? 메모와 다른 문제의 코드는 유지됩니다.')) return;
-    delete state.codes[currentProblem().id];
-    $('code-editor').value = starter(currentProblem());
-    updateLineCount();save();updateProgress();renderNavigation();renderJudge();
+    if (!confirm('이 문제의 코드를 처음 상태로 되돌릴까요? 지금 코드는 사라져요.')) return;
+    delete state.codes[current.id];
+    renderEditor(); save(); editor.focus();
   });
-  $('export-button').addEventListener('click', () => {
-    const lines = ['# 코더랜드 프로그래밍 실력 테스트 · 내 풀이', '', `저장 시각: ${new Date().toLocaleString('ko-KR')}`, `누적 풀이 시간: ${$('timer-display').textContent}`, ...courses.map(c => `${c.language==='cpp'?'C++ ':''}${c.label} 점수: ${problems.filter(p=>p.course===c.id).reduce((sum,p)=>sum+(gradeMatches(p,state.grades[p.id])&&state.grades[p.id].status==='AC'?p.points:0),0)} / 100`), '', '> 브라우저에서 테스트로 판별한 기록입니다. 서버가 보증하는 성적표는 아닙니다.', ''];
-    for (const p of problems) {
-      const grade=state.grades[p.id];
-      const description=grade ? `${verdict(grade.status,p)} (${grade.passed}/${grade.total}) · ${gradeMatches(p,grade) ? '현재 코드' : '코드 또는 기준 변경됨 · 재채점 필요'} · ${grade.at}` : '미채점';
-      lines.push(`## ${p.languageLabel} ${p.courseLabel} ${p.courseIndex}. ${p.title} · ${p.id} (${p.points}점)`, `풀이 상태: ${state.completed[p.id] ? '완료 기록' : '미완료'}`, `전체 채점: ${description}`, '', p.language==='cpp'?'```cpp':'```python', sourceFor(p), '```', '', '### 메모', typeof state.memos[p.id] === 'string' ? state.memos[p.id] : '', '');
-    }
-    if (state.archived.length) {
-      lines.push('# 개편 전 중급 풀이 보관함','이전 문제의 코드와 메모입니다. 현재 문제의 점수에는 포함하지 않습니다.','');
-      for (const old of state.archived) lines.push(`## ${old.id} · ${old.revision}`,'```python',old.code,'```',old.memo,'');
-    }
-    download('코더랜드_프로그래밍_내풀이.md', lines.join('\n'), 'text/markdown;charset=utf-8');
-    toast('전체 코드와 메모를 내려받아요.');
+  $('download-code').addEventListener('click', () => {
+    download(`${current.id}.${current.language === 'cpp' ? 'cpp' : 'py'}`, editor.value, 'text/plain;charset=utf-8');
   });
+  function applyFontSize(size) {
+    workspace.style.setProperty('--editor-font-size', size + 'px');
+    $('font-size').value = String(size);
+    window.CodeEditor?.sync();
+  }
+  $('font-size').addEventListener('change', event => { prefs.fontSize = Number(event.target.value); savePrefs(); applyFontSize(prefs.fontSize); });
+  function jumpToLine(line) {
+    const lines = editor.value.split('\n');
+    if (line < 1 || line > lines.length) return;
+    const start = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0);
+    setView('code');
+    editor.focus();
+    editor.setSelectionRange(start, start + lines[line - 1].length);
+    const lineHeight = parseFloat(getComputedStyle(editor).lineHeight) || 24;
+    editor.scrollTop = Math.max(0, (line - 4) * lineHeight);
+    window.CodeEditor?.sync();
+  }
+
+  /* ------------------------------ engine status ------------------------------ */
+  const engineFor = p => window.Engines.get(p.language);
+  let unsubscribe = null, engineInfo = null;
+  function watchEngine() {
+    unsubscribe?.();
+    const engine = engineFor(current);
+    unsubscribe = engine.subscribe(info => {
+      engineInfo = info;
+      const box = $('engine-status'), name = engine.label;
+      box.className = 'engine-status ' + info.status;
+      box.replaceChildren();
+      if (info.status === 'ready') box.append(`${name} 실행 준비 완료`);
+      else if (info.status === 'loading') box.append(`${name} 실행 준비 중 ${Math.round(info.progress * 100)}%`);
+      else if (info.status === 'error') {
+        const retry = el('button', 'link-button', '다시 시도');
+        retry.type = 'button';
+        retry.addEventListener('click', () => engine.preload().catch(() => {}));
+        box.append(`${name} 준비 실패 `, retry);
+      } else box.append(`${name} 실행 대기`);
+      const view = views[current.id];
+      if (view && view.status === 'loading') renderConsole();
+    });
+    // Download the engine in the background while the student reads the problem.
+    setTimeout(() => engine.preload().catch(() => {}), 300);
+  }
+
+  /* ------------------------------ judging ------------------------------ */
+  const views = {};            // problem id -> last run view (memory only)
+  let active = null;           // {id, runner}
+  const TITLES = {AC: '정답이에요!', WA: '틀렸어요', RE: '실행 중 오류가 났어요', CE: '문법 오류가 있어요', TLE: '시간이 너무 오래 걸려요', OLE: '출력이 너무 많아요', CANCELLED: '실행을 멈췄어요', ENGINE_ERROR: '실행 환경에 문제가 생겼어요'};
+  const LABEL = {WA: '틀림', RE: '실행 오류', TLE: '시간 초과', OLE: '출력 초과'};
+  const SHORT = {AC: '통과', WA: '오답', RE: '오류', CE: '문법', TLE: '시간', OLE: '출력', DONE: '완료'};
+  const title = (status, p) => (status === 'CE' && p.language === 'cpp' ? '컴파일 오류가 있어요' : TITLES[status] || status);
+
+  function startRun(kind) {
+    if (active) return;
+    const p = current, code = editor.value;
+    if (!code.trim() || code.trim() === starter(p).trim()) { toast('먼저 코드를 작성해 주세요.'); editor.focus(); return; }
+    state.codes[p.id] = code; save();
+    const all = CASES[p.slug];
+    let cases;
+    if (kind === 'samples') cases = all.slice(0, p.samples.length);
+    else if (kind === 'submit') cases = all;
+    else {
+      let input = $('custom-input').value;
+      if (input && !input.endsWith('\n')) input += '\n';
+      cases = [{input, output: null}];
+    }
+    const view = {kind, code, status: 'running', phase: 'start', total: cases.length, passed: 0, results: [], prompt: false, error: '', selected: null};
+    if (kind === 'custom') customView = view; else views[p.id] = view;
+    setConsoleTab(kind === 'custom' ? 'custom' : 'result');
+    setView('code');
+    const runner = engineFor(p).run({code, cases, onEvent(event) {
+      if (event.type === 'loading') view.phase = event.phase;
+      else if (event.type === 'ready') view.phase = 'run';
+      else if (event.type === 'case-start') { view.phase = 'run'; view.index = event.index; }
+      else if (event.type === 'case-result') {
+        view.results[event.index] = event;
+        if (event.status === 'AC' || event.status === 'DONE') view.passed++;
+        if (event.prompt) view.prompt = true;
+      } else if (event.type === 'complete') {
+        Object.assign(view, {status: event.status, error: event.error || '', passed: event.passed});
+        if (event.status === 'TLE' && event.index >= 0 && !view.results[event.index]) view.results[event.index] = {index: event.index, status: 'TLE', error: event.error};
+        active = null;
+        if (kind === 'submit' && !['CANCELLED', 'ENGINE_ERROR'].includes(event.status)) {
+          state.results[p.id] = {status: event.status, passed: event.passed, total: event.total, at: new Date().toISOString(), caseVersion: p.caseVersion};
+          if (event.status === 'AC') state.solved[p.id] = p.caseVersion;
+          save();
+          if (event.status === 'AC') toast(`🎉 ${p.title} 해결! +${p.points}점`);
+          renderTopbar(); renderSidebar();
+          if (p === current) { const badge = $('problem-state'); badge.className = 'state-badge ' + (isSolved(p) ? 'solved' : 'wrong'); badge.textContent = isSolved(p) ? '✓ 해결함' : '다시 도전'; }
+        }
+        updateButtons();
+      }
+      if (kind === 'custom') renderCustom(); else if (p === current) renderConsole();
+    }});
+    active = {id: p.id, runner, kind};
+    updateButtons();
+    if (kind === 'custom') renderCustom(); else renderConsole();
+  }
+  function updateButtons() {
+    const busy = Boolean(active);
+    for (const id of ['run-samples', 'submit', 'custom-run']) $(id).disabled = busy;
+    $('stop').hidden = !busy;
+  }
+  $('run-samples').addEventListener('click', () => startRun('samples'));
+  $('submit').addEventListener('click', () => startRun('submit'));
+  $('custom-run').addEventListener('click', () => startRun('custom'));
+  $('stop').addEventListener('click', () => active?.runner.cancel());
+
+  function loadingText(view, p) {
+    if (view.phase === 'engine' || (view.phase === 'start' && engineInfo?.status !== 'ready')) {
+      const percent = engineInfo?.status === 'loading' ? ` ${Math.round(engineInfo.progress * 100)}%` : '';
+      return [`${p.language === 'cpp' ? 'C++ 컴파일러' : 'Python'}를 준비하고 있어요${percent}`, '처음 한 번만 준비하면 다음부터는 바로 실행돼요.'];
+    }
+    if (view.phase === 'compiling') return ['코드를 컴파일하고 있어요…', 'C++ 코드는 실행 전에 기계어로 바꾸는 과정이 필요해요.'];
+    return [`테스트 ${Math.min(view.results.filter(Boolean).length + 1, view.total)} / ${view.total} 실행 중…`, `${view.passed}개 통과`];
+  }
+  function errorLine(text, language) {
+    const matches = language === 'cpp' ? [...String(text).matchAll(/main\.cpp:(\d+):/g)] : [...String(text).matchAll(/File "main\.py", line (\d+)/g)];
+    return matches.length ? Number(matches[language === 'cpp' ? 0 : matches.length - 1][1]) : 0;
+  }
+  function errorBlock(text, p, parent) {
+    const clean = p.language === 'cpp' ? Feedback.cleanCompilerLog(text) : String(text).trim();
+    const explain = Feedback.explainError(clean, p.language);
+    if (explain) { const tip = el('p', 'tip'); tip.append(el('strong', '', '도움말'), explain); parent.append(tip); }
+    parent.append(el('pre', 'error-box', clean || '(오류 메시지 없음)'));
+    const line = errorLine(clean, p.language);
+    if (line) {
+      const jump = el('button', 'link-button line-jump', `${line}번째 줄로 이동 →`);
+      jump.type = 'button';
+      jump.addEventListener('click', () => jumpToLine(line));
+      parent.append(jump);
+    }
+  }
+  function caseDetail(p, view, index, parent, isSample) {
+    const result = view.results[index], test = CASES[p.slug][index];
+    if (!result) return;
+    if (result.status === 'WA') {
+      const tip = el('p', 'tip');
+      tip.append(el('strong', '', '도움말'), Feedback.diagnose(result.actual, test.output, test.mode, p.language));
+      parent.append(tip);
+    }
+    if (result.status === 'TLE') parent.append(el('p', 'tip', result.error || '시간 제한을 넘었어요.'));
+    if (result.status === 'RE' || result.status === 'OLE') errorBlock(result.error, p, parent);
+    if (result.status === 'WA' || result.status === 'RE' || result.status === 'OLE') {
+      const grid = el('div', 'compare');
+      const cell = (label, text, cls) => { const d = el('div'); d.append(el('div', 'compare-label', label), el('pre', cls || '', text === '' ? '(비어 있음)' : text)); return d; };
+      grid.append(cell(isSample ? '예제 입력' : '테스트 입력', test.input.replace(/\n$/, '')), cell('기대한 출력', test.output), cell('내 출력', result.actual ?? '', 'mine-bad'));
+      parent.append(grid);
+      if (result.truncated) parent.append(el('p', 'verdict-sub', '출력이 길어서 앞부분만 보여 줘요.'));
+    }
+  }
+  function renderConsole() {
+    const p = current, view = views[p.id], box = $('result-view');
+    box.replaceChildren();
+    if (!view) {
+      const empty = el('div', 'console-empty');
+      const record = state.results[p.id];
+      empty.innerHTML = '<p><strong>▶ 예제로 실행</strong>으로 예제가 맞는지 먼저 확인하고,<br><strong>제출하고 채점</strong>으로 숨겨진 테스트까지 모두 확인해요.</p>';
+      if (isSolved(p)) empty.append(el('p', '', '✓ 이미 해결한 문제예요. 다른 방법으로도 풀어 보세요.'));
+      else if (record && record.caseVersion === p.caseVersion) empty.append(el('p', '', `지난 채점: 테스트 ${record.total}개 중 ${record.passed}개 통과`));
+      box.append(empty);
+      return;
+    }
+    const head = el('div', 'verdict');
+    if (view.status === 'running') {
+      const [main, sub] = loadingText(view, p);
+      head.classList.add('wait');
+      head.append(el('span', 'verdict-title', main), el('span', 'verdict-sub', sub));
+      box.append(head);
+      const bar = el('div', 'progress'), fill = el('i');
+      const done = view.phase === 'engine' || view.phase === 'start' ? (engineInfo?.progress || 0) : view.results.filter(Boolean).length / view.total;
+      fill.style.width = `${Math.round(done * 100)}%`;
+      bar.append(fill); box.append(bar);
+      if (view.kind === 'submit') box.append(chips(view, p));
+      return;
+    }
+    const ok = view.status === 'AC';
+    head.classList.add(ok ? 'ok' : view.status === 'CANCELLED' ? 'wait' : 'bad');
+    if (view.kind === 'samples') {
+      head.append(el('span', 'verdict-title', ok ? `예제 ${view.total}개 모두 맞았어요` : title(view.status, p)),
+        el('span', 'verdict-sub', ok ? '이제 제출해서 숨겨진 테스트까지 확인해 보세요.' : view.status === 'WA' ? `예제 ${view.total}개 중 ${view.passed}개 통과` : ''));
+      if (ok) { const b = el('button', 'button primary', '제출하고 채점'); b.type = 'button'; b.addEventListener('click', () => startRun('submit')); head.append(b); }
+    } else {
+      head.append(el('span', 'verdict-title', ok ? '🎉 정답이에요!' : title(view.status, p)),
+        el('span', 'verdict-sub', ok ? `테스트 ${view.total}개 모두 통과 · +${p.points}점` : view.status === 'CE' || view.status === 'CANCELLED' ? '' : `테스트 ${view.total}개 중 ${view.passed}개 통과`));
+      if (ok) {
+        const list = courseOf(p.language, p.course), next = list.slice(list.indexOf(p) + 1).find(x => !isSolved(x)) || list[list.indexOf(p) + 1];
+        if (next) { const b = el('button', 'button success', '다음 문제 →'); b.type = 'button'; b.addEventListener('click', () => go(next.id)); head.append(b); }
+        head.classList.add('celebrate');
+      }
+    }
+    box.append(head);
+    if (view.stale) box.append(el('p', 'tip info', '코드를 고쳤어요. 아래 결과는 고치기 전 코드의 결과예요.'));
+    if (view.prompt) box.append(el('p', 'tip info', 'input() 안의 안내 문구는 채점할 때 빼고 비교했어요. 문제에서는 안내 문구 없이 input()만 써도 돼요.'));
+    if (view.status === 'CE') { errorBlock(view.error, p, box); return; }
+    if (view.status === 'ENGINE_ERROR') { box.append(el('p', 'tip', '실행 엔진을 다시 준비하고 있어요. 잠시 후 다시 실행해 주세요. 계속되면 새로고침해 보세요.'), el('pre', 'error-box', view.error)); return; }
+    if (view.kind === 'samples') {
+      view.results.forEach((result, i) => {
+        if (!result) return;
+        const card = el('div', 'sample-result'), h = el('h3', '', `예제 ${i + 1}`);
+        h.append(el('span', 'pill ' + (result.status === 'AC' ? 'pass' : 'fail'), result.status === 'AC' ? '통과' : LABEL[result.status] || result.status));
+        card.append(h);
+        if (result.status !== 'AC') caseDetail(p, view, i, card, true);
+        box.append(card);
+      });
+      return;
+    }
+    if (ok) return;
+    box.append(chips(view, p));
+    const failing = view.selected ?? view.results.findIndex(r => r && r.status !== 'AC');
+    if (failing >= 0) {
+      const label = failing < p.samples.length ? `예제 ${failing + 1}` : `테스트 ${failing + 1}`;
+      box.append(el('p', 'compare-label', `${label}에서 틀렸어요`));
+      caseDetail(p, view, failing, box, failing < p.samples.length);
+    }
+  }
+  function chips(view, p) {
+    const strip = el('div', 'case-strip');
+    for (let i = 0; i < view.total; i++) {
+      const r = view.results[i];
+      const running = view.status === 'running' && view.index === i && !r;
+      const failed = r && r.status !== 'AC';
+      const chip = el(failed ? 'button' : 'span', 'case-chip ' + (r ? (r.status === 'AC' ? 'pass' : 'fail') : running ? 'run' : ''), r ? (r.status === 'AC' ? '✓' : SHORT[r.status] || '✗') : String(i + 1));
+      chip.title = `${i < p.samples.length ? '예제' : '테스트'} ${i + 1}${r ? ' · ' + (r.status === 'AC' ? '통과' : title(r.status, p)) : ''}`;
+      if (failed) {
+        chip.type = 'button';
+        chip.setAttribute('aria-pressed', String((view.selected ?? view.results.findIndex(x => x && x.status !== 'AC')) === i));
+        chip.addEventListener('click', () => { view.selected = i; renderConsole(); });
+      }
+      strip.append(chip);
+    }
+    return strip;
+  }
+  let customView = null;
+  function renderCustom() {
+    const out = $('custom-output'), view = customView;
+    if (!view) { out.textContent = '입력을 적고 [▶ 이 입력으로 실행]을 누르면 여기에 출력이 나와요.'; return; }
+    if (view.status === 'running') { out.textContent = loadingText(view, current)[0]; return; }
+    const result = view.results[0];
+    if (view.status === 'CE' || view.status === 'ENGINE_ERROR') {
+      const explain = Feedback.explainError(view.error, current.language);
+      out.textContent = (explain ? `💡 ${explain}\n\n` : '') + (current.language === 'cpp' ? Feedback.cleanCompilerLog(view.error) : view.error);
+      return;
+    }
+    let text = result?.actual ?? '';
+    if (result && result.status !== 'DONE' && result.status !== 'AC') {
+      const explain = Feedback.explainError(result.error, current.language);
+      text += (text ? '\n\n' : '') + `⚠ ${title(result.status, current)}\n` + (explain ? `💡 ${explain}\n` : '') + (result.error || '');
+    }
+    out.textContent = text === '' ? '(출력 없음)' : text;
+  }
+  function setConsoleTab(tab) {
+    const custom = tab === 'custom';
+    $('console-tab-result').setAttribute('aria-selected', String(!custom));
+    $('console-tab-custom').setAttribute('aria-selected', String(custom));
+    $('result-view').hidden = custom;
+    $('custom-view').hidden = !custom;
+    $('custom-run').hidden = !custom;
+    if (custom && !$('custom-input').value) $('custom-input').value = current.samples[0].input;
+    renderCustom();
+  }
+  $('console-tab-result').addEventListener('click', () => setConsoleTab('result'));
+  $('console-tab-custom').addEventListener('click', () => setConsoleTab('custom'));
+
+  /* ------------------------------ layout ------------------------------ */
+  const narrow = () => matchMedia('(max-width: 1080px)').matches;
+  function setView(view) {
+    workspace.dataset.view = view;
+    $('tab-problem').setAttribute('aria-selected', String(view === 'problem'));
+    $('tab-code').setAttribute('aria-selected', String(view === 'code'));
+  }
+  $('tab-problem').addEventListener('click', () => { workspace.classList.remove('sidebar-open'); setView('problem'); });
+  $('tab-code').addEventListener('click', () => { workspace.classList.remove('sidebar-open'); setView('code'); });
+  $('tab-list').addEventListener('click', () => workspace.classList.toggle('sidebar-open'));
+  $('sidebar-toggle').addEventListener('click', () => {
+    if (narrow()) { workspace.classList.toggle('sidebar-open'); return; }
+    prefs.sidebarHidden = workspace.classList.toggle('sidebar-hidden');
+    $('sidebar-toggle').setAttribute('aria-expanded', String(!prefs.sidebarHidden));
+    savePrefs();
+  });
+  document.addEventListener('click', event => {
+    if (narrow() && workspace.classList.contains('sidebar-open') && !event.target.closest('#sidebar,#sidebar-toggle,#tab-list')) workspace.classList.remove('sidebar-open');
+    if (!event.target.closest('.menu')) closeMenu();
+  });
+  function drag(handle, onMove, onEnd) {
+    handle.addEventListener('pointerdown', event => {
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      document.body.classList.add('resizing');
+      const move = e => onMove(e);
+      const up = () => { document.body.classList.remove('resizing'); handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); onEnd(); window.CodeEditor?.sync(); };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+    });
+  }
+  function setSplit(percent) {
+    prefs.split = Math.max(25, Math.min(70, percent));
+    workspace.style.setProperty('--split', prefs.split + '%');
+    $('split-handle').setAttribute('aria-valuenow', String(Math.round(prefs.split)));
+  }
+  drag($('split-handle'), event => {
+    const box = workspace.getBoundingClientRect(), side = $('sidebar').getBoundingClientRect();
+    const left = narrow() || workspace.classList.contains('sidebar-hidden') ? box.left : side.right;
+    setSplit(100 * (event.clientX - left) / (box.right - left));
+  }, savePrefs);
+  $('split-handle').addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault(); setSplit((prefs.split || 45) + (event.key === 'ArrowRight' ? 3 : -3)); savePrefs();
+  });
+  function setConsole(percent) {
+    prefs.console = Math.max(15, Math.min(75, percent));
+    $('code-panel').style.setProperty('--console', prefs.console + '%');
+  }
+  drag($('console-handle'), event => {
+    const box = $('code-panel').getBoundingClientRect();
+    setConsole(100 * (box.bottom - event.clientY - 52) / box.height);
+  }, savePrefs);
+  $('console-handle').addEventListener('keydown', event => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault(); setConsole((prefs.console || 38) + (event.key === 'ArrowUp' ? 4 : -4)); savePrefs();
+  });
+
+  /* ------------------------------ mode, timer, menu ------------------------------ */
+  function renderMode() {
+    $('practice-mode').setAttribute('aria-pressed', String(!state.exam));
+    $('exam-mode').setAttribute('aria-pressed', String(state.exam));
+    $('learning').hidden = state.exam;
+    $('exam-notice').hidden = !state.exam;
+  }
+  $('practice-mode').addEventListener('click', () => { state.exam = false; renderMode(); save(); });
+  $('exam-mode').addEventListener('click', () => { state.exam = true; renderMode(); save(); toast('평가 모드: 힌트와 해설을 숨겼어요.'); });
+  const elapsed = () => state.elapsed + (state.startedAt ? Date.now() - state.startedAt : 0);
+  function renderTimer() {
+    const s = Math.floor(elapsed() / 1000);
+    $('timer-display').textContent = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(v => String(v).padStart(2, '0')).join(':');
+    $('timer-toggle').textContent = state.startedAt ? '멈춤' : '시작';
+  }
   $('timer-toggle').addEventListener('click', () => {
-    if (state.startedAt) { state.elapsed = elapsedNow();state.startedAt = null; }
-    else state.startedAt = Date.now();
-    updateTimer();save();
+    if (state.startedAt) { state.elapsed = elapsed(); state.startedAt = null; } else state.startedAt = Date.now();
+    renderTimer(); save();
   });
   $('timer-reset').addEventListener('click', () => {
-    if (elapsedNow() > 0 && !confirm('누적 풀이 시간을 0으로 되돌릴까요? 코드는 유지됩니다.')) return;
-    state.elapsed = 0;state.startedAt = null;updateTimer();save();
+    closeMenu();
+    if (elapsed() > 0 && !confirm('풀이 시간을 0으로 되돌릴까요? 코드는 그대로 남아요.')) return;
+    state.elapsed = 0; state.startedAt = null; renderTimer(); save();
   });
-  $('print-button').addEventListener('click', () => window.print());
+  function closeMenu() { $('menu-list').hidden = true; $('menu-button').setAttribute('aria-expanded', 'false'); }
+  $('menu-button').addEventListener('click', () => {
+    const open = $('menu-list').hidden;
+    $('menu-list').hidden = !open;
+    $('menu-button').setAttribute('aria-expanded', String(open));
+  });
+  $('print-button').addEventListener('click', () => { closeMenu(); setView('problem'); window.print(); });
   const dialog = $('guide-dialog');
-  $('guide-button').addEventListener('click', () => dialog.showModal());
-  $('guide-close').addEventListener('click', () => dialog.close());
-  $('guide-done').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', e => { if (e.target === dialog) { const r = dialog.getBoundingClientRect();if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close(); } });
-  $('problem-search').addEventListener('input',renderNavigation);
-  window.AssessmentUI={refreshNavigation:renderNavigation,getProblem:currentProblem,setEditor};
-  window.addEventListener('pagehide', save);
-  current = readHash();
-  render(); setEditor(true);save(); updateTimer(); setInterval(updateTimer, 1000);
-  window.__assessmentReady = true;
-  clearTimeout(window.__assessmentBootTimer);
+  $('guide-button').addEventListener('click', () => { closeMenu(); dialog.showModal(); });
+  $('guide-close').addEventListener('click', () => { dialog.close(); prefs.guided = true; savePrefs(); });
+  dialog.addEventListener('close', () => { prefs.guided = true; savePrefs(); });
+
+  function download(name, content, type) {
+    const url = URL.createObjectURL(new Blob([content], {type}));
+    const a = el('a');
+    a.href = url; a.download = name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+  $('export-button').addEventListener('click', () => {
+    closeMenu(); storeCode();
+    const lines = ['# 코더랜드 문제풀이 · 내 풀이', '', `내려받은 시각: ${new Date().toLocaleString('ko-KR')}`, `풀이 시간: ${$('timer-display').textContent}`, ''];
+    for (const language of DATA.languages) for (const course of DATA.courses) {
+      const list = courseOf(language.id, course.id);
+      lines.push(`- ${language.label} ${course.label}: ${list.filter(isSolved).length * 5} / 100점 (${list.filter(isSolved).length}/${list.length} 해결)`);
+    }
+    lines.push('', '> 이 기록은 브라우저 안에서 채점한 결과예요.', '');
+    for (const p of problems) {
+      if (typeof state.codes[p.id] !== 'string' && !state.memos[p.id]) continue;
+      const r = state.results[p.id];
+      lines.push(`## ${p.languageLabel} ${p.courseLabel} ${p.index}. ${p.title} (${p.id})`, `상태: ${isSolved(p) ? '해결함' : r ? `${r.passed}/${r.total} 통과` : '제출 안 함'}`, '', '```' + (p.language === 'cpp' ? 'cpp' : 'python'), codeFor(p), '```');
+      if (state.memos[p.id]) lines.push('', '메모: ' + state.memos[p.id]);
+      lines.push('');
+    }
+    // Drafts from the previous problem set stay in the browser; include them for safekeeping.
+    const old = readJSON(OLD_KEY);
+    if (old.codes && Object.keys(old.codes).length) {
+      lines.push('# 이전 문제 세트의 풀이', '');
+      for (const [id, code] of Object.entries(old.codes)) lines.push(`## ${id}`, '```', code, '```', old.memos?.[id] ? '메모: ' + old.memos[id] : '', '');
+    }
+    download('코더랜드_내풀이.md', lines.join('\n'), 'text/markdown;charset=utf-8');
+    toast('내 풀이 파일을 내려받아요.');
+  });
+
+  /* ------------------------------ keyboard ------------------------------ */
+  document.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (!$('custom-view').hidden && !event.shiftKey) startRun('custom');
+      else startRun(event.shiftKey ? 'submit' : 'samples');
+    }
+    if (event.key === 'Escape') { closeMenu(); workspace.classList.remove('sidebar-open'); }
+  });
+
+  /* ------------------------------ render ------------------------------ */
+  function render(focus = false) {
+    state.last = current.id;
+    renderTopbar();
+    renderSidebar();
+    renderProblem();
+    renderEditor();
+    renderConsole();
+    renderCustom();
+    renderMode();
+    watchEngine();
+    if (!$('custom-view').hidden) $('custom-input').value = current.samples[0].input;
+    if (focus) { $('problem-panel').querySelector('.problem-scroll').scrollTop = 0; $('problem-title').focus({preventScroll: true}); }
+    save();
+  }
+
+  applyFontSize(prefs.fontSize || 16);
+  if (prefs.split) setSplit(prefs.split);
+  if (prefs.console) setConsole(prefs.console);
+  if (prefs.sidebarHidden && !narrow()) { workspace.classList.add('sidebar-hidden'); $('sidebar-toggle').setAttribute('aria-expanded', 'false'); }
+  if (location.hash.slice(1) !== current.id) history.replaceState(null, '', '#' + current.id);
+  render();
+  updateButtons();
+  renderTimer();
+  setInterval(renderTimer, 1000);
+  window.addEventListener('pagehide', () => { storeCode(); save(); });
+  window.__appReady = true;
+  clearTimeout(window.__bootTimer);
   $('startup-status').hidden = true;
-  if (!storageAvailable) toast('저장 공간을 사용할 수 없어요. 풀이를 내려받아 보관하세요.');
+  if (!prefs.guided) dialog.showModal();
 })();

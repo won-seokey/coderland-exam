@@ -10,6 +10,7 @@ node_modules/
 # Generated packages, caches and editor state
 releases/
 *.zip
+!public/engine/**/*.zip
 __pycache__/
 *.py[cod]
 .venv/
