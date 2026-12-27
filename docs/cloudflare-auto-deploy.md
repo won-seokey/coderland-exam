@@ -32,12 +32,14 @@ Cloudflare가 lockfile을 읽어 의존성을 설치한 뒤 빌드·배포 명�
 
 ## 연결 확인
 
-연결 직후 빌드가 시작되면 로그를 확인합니다. 시작되지 않으면 연결을 저장한 뒤 `main`에 새 커밋을 push하거나 대시보드의 빌드 재실행 기능으로 확인합니다.
+연결 직후 빌드가 시작되면 로그를 확인합니다. 시작되지 않으면 연결을 저장한 뒤 PR을 `main`에 merge하거나 대시보드의 빌드 재실행 기능으로 확인합니다.
 
 정상 흐름:
 
 ```text
-main 커밋·push
+PR 생성
+  → GitHub Actions 검사 3개 통과
+  → main에 merge
   → Cloudflare Workers Builds
   → 의존성 설치
   → npm run build (파일·문제·테스트 데이터 검사)
@@ -49,15 +51,34 @@ main 커밋·push
 
 ## 변경 작업
 
+`main`에는 직접 push할 수 없습니다. 새 브랜치에서 수정해 PR을 올리고, 검사를 통과하면 merge합니다. merge하면 자동으로 배포됩니다.
+
 ```sh
+git switch main
+git pull
+git switch -c my-change       # 새 브랜치 (이름은 자유)
 npm ci
-npm run dev
-# public/ 파일 수정
-npm run build
-git add public
+npm run dev                   # http://127.0.0.1:4173 에서 확인
+# 파일 수정
+npm run build:problems        # problems/를 고쳤을 때만
+npm run check
+npm run verify                # 문제나 모범답안을 고쳤을 때
+git add <수정한 파일>
 git commit -m "Update programming exercises"
-git push origin main
+git push -u origin my-change
 ```
+
+그다음 GitHub에서 `main`으로 가는 PR을 만듭니다. `public/problems.js`와 `public/judge-cases.js`는 자동으로 만들어지는 파일이므로 직접 고치지 않고, `problems/`를 고친 뒤 함께 커밋합니다.
+
+PR마다 아래 검사가 자동으로 실행되며(`.github/workflows/checks.yml`), 모두 통과해야 merge할 수 있습니다.
+
+| 검사 | 확인하는 것 |
+|---|---|
+| 사이트 파일 검사 | 파일·문제 데이터, `build:problems` 누락, 배포 구성 |
+| 모범답안 검증 | Python·C++ 모범답안이 모든 테스트를 통과하는지 |
+| 브라우저 채점 테스트 | 실제 채점 엔진이 정답과 오답을 제대로 판정하는지 |
+
+이 규칙은 저장소의 **Settings → Rules → Rulesets → `main 필수 검사`**에 있습니다. 워크플로의 검사 이름을 바꾸면 규칙의 이름도 함께 바꿔야 합니다. 이름이 다르면 PR이 검사를 계속 기다리며 merge되지 않습니다.
 
 패키지나 설정 파일을 바꿨다면 해당 파일도 커밋합니다. `package-lock.json`도 Git에 유지합니다. `wrangler.jsonc`의 Worker 이름을 바꾸면 다른 Worker를 대상으로 하므로 기존 사이트를 유지하려면 이름을 그대로 둡니다.
 
