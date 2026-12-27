@@ -2,8 +2,8 @@
 // and compare with the same rule the site uses. Needs python3 and clang++ (or g++).
 //   npm run verify
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { execFile, spawnSync } from 'node:child_process';
+import { availableParallelism, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -55,13 +55,22 @@ for (const p of problems.filter(x => x.language === 'python')) {
   });
 }
 
-// C++: compile each solution with warnings enabled, then run every case.
+// C++: compile the solutions in parallel with warnings enabled, then run every case.
 const compiler = ['clang++', 'g++'].find(name => spawnSync(name, ['--version']).status === 0);
-for (const p of problems.filter(x => x.language === 'cpp')) {
-  const source = path.join(work, `${p.id}.cpp`), binary = path.join(work, p.id);
-  await writeFile(source, p.solution);
-  const build = spawnSync(compiler, ['-std=c++17', '-O1', '-Wall', '-o', binary, source], { encoding: 'utf8' });
-  if (build.status !== 0) { fail(p.id, `compile error\n${build.stderr}`); continue; }
+if (!compiler) throw new Error('clang++ or g++ is required.');
+const cppProblems = problems.filter(x => x.language === 'cpp');
+const builds = new Map(), queue = [...cppProblems];
+await Promise.all(Array.from({ length: Math.min(4, availableParallelism()) }, async () => {
+  for (let p; (p = queue.shift());) {
+    const source = path.join(work, `${p.id}.cpp`), binary = path.join(work, p.id);
+    await writeFile(source, p.solution);
+    builds.set(p.id, await new Promise(resolve => execFile(compiler, ['-std=c++17', '-O1', '-Wall', '-o', binary, source],
+      (error, stdout, stderr) => resolve({ ok: !error, stderr: stderr || error?.message || '' }))));
+  }
+}));
+for (const p of cppProblems) {
+  const binary = path.join(work, p.id), build = builds.get(p.id);
+  if (!build.ok) { fail(p.id, `compile error\n${build.stderr}`); continue; }
   if (build.stderr.trim()) console.log(`! ${p.id} warnings:\n${build.stderr.trim()}`);
   judge[p.slug].forEach((c, i) => {
     const run = spawnSync(binary, [], { input: c.input, encoding: 'utf8', timeout: 5000 });

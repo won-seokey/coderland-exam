@@ -41,6 +41,8 @@ npm run dev              # 다른 터미널에서 실행한 상태로
 npm run e2e              # 실제 브라우저 엔진으로 모든 참고 코드와 학생식 오답·정답 변형을 채점 (Chrome 필요)
 ```
 
+PR을 올리거나 `main`에 push하면 GitHub Actions(`.github/workflows/checks.yml`)가 `check`, `verify`, `e2e`를 자동으로 실행하고, `problems/`를 고친 뒤 `build:problems`를 빠뜨리지 않았는지도 확인합니다.
+
 정답의 기준 세 가지(`solve`, Python 참고 코드, C++ 참고 코드)가 모든 테스트에서 일치해야 `verify`가 통과합니다. 문제 내용이나 테스트가 바뀌면 그 문제의 `caseVersion`이 자동으로 바뀌어, 학생의 이전 "해결" 기록이 새 기준으로 다시 채점됩니다.
 
 ## 채점 엔진
